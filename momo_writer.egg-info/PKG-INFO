@@ -1,0 +1,60 @@
+Metadata-Version: 2.4
+Name: momo-writer
+Version: 0.1.0
+Summary: CLI writing tool for novels
+Requires-Python: >=3.8
+Description-Content-Type: text/markdown
+Requires-Dist: prompt_toolkit>=3.0.0
+
+# momo writer
+
+Command-line writing tool for novels.
+
+## Quick start
+
+```bash
+python momo.py init
+python momo.py
+```
+
+## Commands
+
+- `/catlog` or `/catalog`: show chapter list and move selection with arrows
+- `/new <title>`: create a chapter
+- `/open <number>`: open a chapter directly
+- `/latest`: open latest chapter
+- `/del <number>`: delete a chapter
+- `/rename <number> <title>`: rename a chapter
+- `/stats`: show word counts
+- `/find <keyword>`: search in chapters
+- `/exit`: quit
+
+Inside a chapter:
+
+- `/w`: write lines; each line is saved as a paragraph; type `exit` to stop
+- `/show`: print chapter content
+- `/back`: return to momo
+- `/exit` or `/q`: quit momo
+
+## Global config
+
+The global config is stored at `~/.momo/config.json`.
+
+```bash
+# show config
+python momo.py config
+
+# set default root for new novels
+python momo.py config root D:\novels
+
+# create a new novel under default root
+python momo.py init "My Novel"
+```
+
+If you run `momo` outside a project, it will show a list of novels and let you pick one to open.
+
+## Notes
+
+- On first run, the tool uses the current folder name as the novel title.
+- Chapters live under `.momo/chapters` and are plain markdown files.
+- The chapter picker uses `prompt_toolkit` if available; otherwise it falls back to numeric input.
