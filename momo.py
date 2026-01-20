@@ -540,6 +540,7 @@ def momo_shell(root):
                 "/rename": "<编号> <新标题> 重命名",
                 "/stats": "统计字数",
                 "/find": "<关键词> 搜索内容",
+                "/folder": "在文件管理器中打开小说目录",
                 "/help": "查看帮助",
                 "/exit": "退出程序",
                 "/q": "退出程序",
@@ -576,11 +577,26 @@ def momo_shell(root):
             print("  /new <标题>          新建章节并进入")
             print("  /open <编号>         打开指定章节")
             print("  /latest              打开最新一章")
+            print("  /folder              在文件管理器中打开")
             print("  /rename <编号> <标题> 重命名章节")
             print("  /del <编号>          删除指定章节")
             print("  /stats               统计字数")
             print("  /find <关键词>       搜索关键词")
             print("  /exit 或 /q          退出")
+            continue
+        if cmd in ("/folder", "folder"):
+            try:
+                if sys.platform == "win32":
+                    os.startfile(root)
+                elif sys.platform == "darwin":
+                    import subprocess
+                    subprocess.call(["open", root])
+                else:
+                    import subprocess
+                    subprocess.call(["xdg-open", root])
+                print(f"已打开目录: {root}")
+            except Exception as e:
+                print(f"无法打开目录: {e}")
             continue
         if cmd in ("/catlog", "/catalog"):
             idx = select_chapter(state)
