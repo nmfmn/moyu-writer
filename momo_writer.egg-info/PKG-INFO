@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: momo-writer
-Version: 0.1.0
+Version: 0.1.1
 Summary: 一个沉浸式的命令行小说写作工具 (A text-immersive CLI novel writing tool)
 License: MIT
 Classifier: Development Status :: 4 - Beta
@@ -13,77 +13,110 @@ Requires-Python: >=3.8
 Description-Content-Type: text/markdown
 Requires-Dist: prompt_toolkit>=3.0.0
 
-# momo writer
+# Momo Writer 🍑
 
-命令行写作工具，用于小说创作与管理。
+![PyPI - Version](https://img.shields.io/pypi/v/momo-writer)
+![PyPI - Python Version](https://img.shields.io/pypi/pyversions/momo-writer)
+![License](https://img.shields.io/pypi/l/momo-writer)
 
-## 安装
+Momo Writer 是一个沉浸式的命令行小说写作工具，专为希望在终端中专注于文字创作的作者设计。
 
-本地开发安装（可编辑模式，修改代码立即生效）：
+Momo Writer is an immersive CLI novel writing tool designed for authors who want to focus on text creation in the terminal.
+
+## ✨ 特性 Features
+
+- **沉浸式写作**：纯净的命令行界面，支持逐行写作与自动保存。
+- **项目管理**：自动管理小说章节、字数统计、目录浏览。
+- **多小说支持**：自动记录并切换多本小说项目。
+- **交互式操作**：通过方向键选择菜单，无需记忆复杂指令。
+- **原生体验**：支持在文件管理器中一键打开目录 (`/folder`)。
+- **纯文本存储**：章节内容以 Markdown 格式存储，自由掌控数据。
+
+## 📦 安装 Installation
+
+直接通过 pip 安装：
 
 ```bash
-python -m pip install -e .
+pip install momo-writer
 ```
 
-安装完成后可直接使用 `momo` 命令：
+或者从源码安装（开发模式）：
+
+```bash
+git clone https://github.com/yourusername/momo-writer.git
+cd momo-writer
+pip install -e .
+```
+
+## 🚀 快速开始 Quick Start
+
+安装完成后，在终端直接输入：
 
 ```bash
 momo
 ```
 
-## 快速开始
+如果是首次使用，`momo` 会引导您创建一个新的小说项目：
+1. **快速创建**：在默认目录（`~/momo_novels`）下自动创建。
+2. **当前目录**：在当前文件夹初始化项目。
+3. **自定义路径**：指定任意路径。
 
-```bash
-momo init
-momo
+## 📖 命令列表 Commands
+
+在 momo shell (`momo>`) 中，支持以下命令（支持 Tab 自动补全）：
+
+### 常用命令
+- `/new <标题>`：新建章节并直接开始写作。
+- `/catlog` (或 `/catalog`)：浏览目录，使用 **↑ ↓** 选择章节，**Enter** 打开。
+- `/latest`：直接打开最新一章。
+- `/stats`：查看全书字数统计。
+- `/folder`：在文件管理器中打开当前小说目录。
+- `/help`：查看所有可用命令。
+- `/exit` (或 `/q`)：退出程序。
+
+### 章节操作
+- `/open <编号>`：通过序号打开章节。
+- `/rename <编号> <新标题>`：重命名章节。
+- `/del <编号>`：删除章节（需确认）。
+- `/find <关键词>`：全文搜索关键词。
+
+### 写作模式
+进入章节后 (`chapter: title>`)：
+- `/w`：进入**专注写作模式**。此时输入的一行即为一个段落，**回车自动保存**。输入 `exit` 退出写作。
+- `/show [行数]`：预览当前章节内容的最后 N 行（默认 5 行）。
+- `/back`：返回主菜单。
+
+## 📂 目录结构 Directory Structure
+
+momo 创建的小说项目结构如下：
+
+```text
+MyNovel/
+├── .momo/
+│   ├── novel.json    # 小说元数据与索引
+│   └── chapters/     # 存放实际章节文件
+│       ├── 0001_第一章.md
+│       ├── 0002_第二章.md
+│       └── ...
 ```
 
-## 命令
+章节内容以纯 Markdown 文本存储，您可以随时使用其他编辑器（如 VS Code, Typora）打开修改，`momo` 会自动同步。
 
-- `/catlog` 或 `/catalog`：查看目录并用方向键选择
-- `/new <标题>`：新建章节
-- `/open <编号>`：直接打开指定章节
-- `/latest`：打开最新一章
-- `/del <编号>`：删除章节
-- `/rename <编号> <标题>`：重命名章节
-- `/stats`：字数统计
-- `/find <关键词>`：搜索
-- `/exit`：退出
+## 🛠️ 开发 Development
 
-章节内命令：
-
-- `/w`：逐行写作（每行回车自动保存成段落，输入 `exit` 结束）
-- `/show [行数]`：预览章节内容（默认 5 行）
-- `/back`：返回上级
-- `/exit` 或 `/q`：退出 momo
-
-## 全局配置
-
-全局配置文件：`~/.momo/config.json`
+欢迎提交 Issue 和 PR！
 
 ```bash
-# 查看配置
-momo config
+# 安装构建依赖
+pip install build twine
 
-# 设置默认小说目录
-momo config root D:\novels
+# 构建发布包
+python -m build
 
-# 在默认目录下创建新小说
-momo init "我的小说"
+# 发布到 PyPI
+twine upload dist/*
 ```
 
-当你在非项目目录运行 `momo` 时，会列出已登记小说并选择进入。
+## License
 
-## 交互式初始化
-
-直接运行 `momo init` 会进入选择流程：
-1) 在默认目录创建（输入书名）
-2) 在当前目录创建（输入书名）
-3) 指定路径创建（输入路径 + 书名）
-4) 退出
-
-## Notes
-
-- On first run, the tool uses the current folder name as the novel title.
-- Chapters live under `.momo/chapters` and are plain markdown files.
-- The chapter picker uses `prompt_toolkit` if available; otherwise it falls back to numeric input.
+MIT License

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "momo-writer"
-version = "0.1.0"
+version = "0.1.1"
 description = "一个沉浸式的命令行小说写作工具 (A text-immersive CLI novel writing tool)"
 readme = "README.md"
 requires-python = ">=3.8"
