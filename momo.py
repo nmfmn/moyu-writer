@@ -1,9 +1,12 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 import argparse
+import ctypes
 import json
 import os
+import subprocess
 import sys
+import time
 from datetime import datetime
 
 PROJECT_DIR = ".momo"
@@ -37,6 +40,107 @@ def load_state(root):
 def save_state(root, state):
     with open(state_path(root), "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def normalize_shell_command(cmd, command_names):
+    cmd = cmd.strip()
+    if not cmd or cmd.startswith("/") or cmd.startswith("__"):
+        return cmd
+    parts = cmd.split(maxsplit=1)
+    head = parts[0]
+    if head not in command_names:
+        return cmd
+    if len(parts) == 1:
+        return f"/{head}"
+    return f"/{head} {parts[1]}"
+
+
+def clear_terminal():
+    try:
+        os.system("cls" if os.name == "nt" else "clear")
+    except Exception:
+        pass
+    sys.stdout.write("\x1b[2J\x1b[H\x1b[3J")
+    sys.stdout.flush()
+
+
+def copy_text_to_clipboard(text):
+    normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+    try:
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            GMEM_MOVEABLE = 0x0002
+            CF_UNICODETEXT = 13
+
+            kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+            kernel32.GlobalAlloc.restype = ctypes.c_void_p
+            kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalLock.restype = ctypes.c_void_p
+            kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalUnlock.restype = ctypes.c_bool
+            kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalFree.restype = ctypes.c_void_p
+            user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+            user32.OpenClipboard.restype = ctypes.c_bool
+            user32.EmptyClipboard.argtypes = []
+            user32.EmptyClipboard.restype = ctypes.c_bool
+            user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+            user32.SetClipboardData.restype = ctypes.c_void_p
+            user32.CloseClipboard.argtypes = []
+            user32.CloseClipboard.restype = ctypes.c_bool
+
+            buffer = ctypes.create_unicode_buffer(normalized)
+            size = ctypes.sizeof(buffer)
+            handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+            if not handle:
+                raise OSError("GlobalAlloc failed")
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                kernel32.GlobalFree(handle)
+                raise OSError("GlobalLock failed")
+            try:
+                ctypes.memmove(locked, ctypes.addressof(buffer), size)
+            finally:
+                kernel32.GlobalUnlock(handle)
+
+            for _ in range(10):
+                if user32.OpenClipboard(None):
+                    break
+                time.sleep(0.05)
+            else:
+                kernel32.GlobalFree(handle)
+                raise OSError("OpenClipboard failed")
+            try:
+                if not user32.EmptyClipboard():
+                    raise OSError("EmptyClipboard failed")
+                if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+                    raise OSError("SetClipboardData failed")
+                handle = None
+            finally:
+                user32.CloseClipboard()
+                if handle:
+                    kernel32.GlobalFree(handle)
+            return True, None
+        if sys.platform == "darwin":
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
+            return True, None
+        for command in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+            try:
+                subprocess.run(command, input=text.encode("utf-8"), check=True)
+                return True, None
+            except FileNotFoundError:
+                continue
+        return False, "No clipboard command available."
+    except Exception as e:
+        if sys.platform == "win32":
+            try:
+                subprocess.run(["clip"], input=normalized, text=True, encoding="utf-16le", check=True)
+                return True, None
+            except Exception:
+                pass
+        return False, str(e)
 
 
 def next_chapter_id(state):
@@ -156,7 +260,7 @@ def select_novel_prompt_toolkit(novels):
             path = novel.get("path", "")
             lines.append(prefix + f"{i + 1:02d}. {title}  [{path}]")
         lines.append("")
-        lines.append("Up/Down to move, Enter to open, Esc to cancel.")
+        lines.append("Up/Down to move, Right/Enter to open, Left/Esc to cancel.")
         return "\n".join(lines)
 
     control = FormattedTextControl(text=render)
@@ -178,8 +282,16 @@ def select_novel_prompt_toolkit(novels):
     def _enter(event):
         event.app.exit(result=selected)
 
+    @kb.add("right")
+    def _right(event):
+        event.app.exit(result=selected)
+
     @kb.add("escape")
     def _esc(event):
+        event.app.exit(result=None)
+
+    @kb.add("left")
+    def _left(event):
         event.app.exit(result=None)
 
     style = Style.from_dict({"": "bg:#1c1c1c #d0d0d0"})
@@ -265,7 +377,7 @@ def select_chapter_prompt_toolkit(chapters):
             prefix = "> " if i == selected else "  "
             lines.append(prefix + f"{i + 1:02d}. {ch['title']}")
         lines.append("")
-        lines.append("Up/Down to move, Enter to open, Esc to cancel.")
+        lines.append("Up/Down to move, Right/Enter to open, Left/Esc to cancel.")
         return "\n".join(lines)
 
     control = FormattedTextControl(text=render)
@@ -287,8 +399,16 @@ def select_chapter_prompt_toolkit(chapters):
     def _enter(event):
         event.app.exit(result=selected)
 
+    @kb.add("right")
+    def _right(event):
+        event.app.exit(result=selected)
+
     @kb.add("escape")
     def _esc(event):
+        event.app.exit(result=None)
+
+    @kb.add("left")
+    def _left(event):
         event.app.exit(result=None)
 
     style = Style.from_dict({"": "bg:#1c1c1c #d0d0d0"})
@@ -327,13 +447,99 @@ def chapter_path(root, chapter):
     return os.path.join(root, chapter["file"])
 
 
+def read_chapter_text(root, chapter):
+    path = chapter_path(root, chapter)
+    if not os.path.exists(path):
+        return None, "Chapter file missing."
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read(), None
+
+
+def resolve_chapter_reference(state, raw):
+    ref = raw.strip()
+    chapters = state["chapters"]
+    if not ref:
+        return None, "Use /copy <chapter number or title>."
+    if not chapters:
+        return None, "No chapters yet."
+    if ref.isdigit():
+        idx = int(ref) - 1
+        if idx < 0 or idx >= len(chapters):
+            return None, "Out of range."
+        return chapters[idx], None
+    key = ref.casefold()
+    if key == "latest":
+        return chapters[-1], None
+    exact = [chapter for chapter in chapters if chapter["title"].casefold() == key]
+    if len(exact) == 1:
+        return exact[0], None
+    partial = [chapter for chapter in chapters if key in chapter["title"].casefold()]
+    if len(partial) == 1:
+        return partial[0], None
+    if len(partial) > 1:
+        names = " / ".join(chapter["title"] for chapter in partial[:5])
+        return None, f"Multiple chapters match: {names}"
+    return None, "Chapter not found."
+
+
+def copy_chapter_to_clipboard(root, chapter):
+    text, error = read_chapter_text(root, chapter)
+    if error:
+        return False, error
+    ok, error = copy_text_to_clipboard(text)
+    if not ok:
+        return False, f"Failed to copy to clipboard: {error}"
+    return True, None
+
+
+def export_novel(root, state, output_name=None):
+    chapters = state.get("chapters", [])
+    if not chapters:
+        return None, "No chapters yet."
+
+    novel_title = state.get("title") or os.path.basename(os.path.abspath(root)) or "Novel"
+    if output_name:
+        output_name = output_name.strip()
+        if not output_name:
+            return None, "Use /export [filename]."
+    else:
+        output_name = f"{safe_filename(novel_title)}_export.md"
+
+    if not os.path.splitext(output_name)[1]:
+        output_name += ".md"
+
+    output_path = output_name if os.path.isabs(output_name) else os.path.join(root, output_name)
+    output_dir = os.path.dirname(output_path)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+
+    parts = [f"# {novel_title}"]
+    missing = []
+    for idx, chapter in enumerate(chapters, 1):
+        text, error = read_chapter_text(root, chapter)
+        if error:
+            missing.append(chapter["title"])
+            continue
+        body = text.rstrip()
+        parts.append(f"## {idx:02d}. {chapter['title']}")
+        parts.append(body if body else "")
+
+    if len(parts) == 1:
+        return None, "No chapter content to export."
+
+    content = "\n\n".join(parts).rstrip() + "\n"
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(content)
+
+    if missing:
+        return output_path, f"Exported with missing chapters skipped: {', '.join(missing)}"
+    return output_path, None
+
+
 def edit_chapter(root, chapter):
     path = chapter_path(root, chapter)
     print("Enter lines. Each line is saved as a paragraph.")
     print("Type 'exit' on its own line to stop.")
-    def clear_terminal():
-        sys.stdout.write("\x1b[2J\x1b[H\x1b[3J")
-        sys.stdout.flush()
 
     def read_line():
         try:
@@ -360,6 +566,8 @@ def show_chapter(root, chapter, height=5):
         return
     with open(path, "r", encoding="utf-8") as f:
         lines = f.read().splitlines()
+    height = max(1, int(height))
+    offset = max(0, len(lines) - height)
     try:
         from prompt_toolkit.application import Application
         from prompt_toolkit.key_binding import KeyBindings
@@ -367,9 +575,6 @@ def show_chapter(root, chapter, height=5):
         from prompt_toolkit.layout.containers import Window
         from prompt_toolkit.layout.controls import FormattedTextControl
         from prompt_toolkit.styles import Style
-
-        height = max(1, int(height))
-        offset = 0
 
         def render():
             window = lines[offset:offset + height]
@@ -406,9 +611,17 @@ def show_chapter(root, chapter, height=5):
             style=style,
         )
         app.run()
+        clear_terminal()
     except Exception:
-        for line in lines:
-            print(line)
+        window = lines[offset:offset + height]
+        if not window:
+            window = [""]
+        print("\n".join(window))
+        try:
+            input("\n按回车关闭预览...")
+        except EOFError:
+            pass
+        clear_terminal()
 
 
 def count_words(text):
@@ -458,12 +671,36 @@ def find_in_chapters(root, state, keyword):
                 print(f"  L{line_no}: {line}")
 
 
+def browse_catalog(root, state):
+    while True:
+        idx = select_chapter(state)
+        if idx is None:
+            return False
+        should_exit = chapter_shell(root, state, idx)
+        if should_exit:
+            return True
+        state = load_state(root)
+
+
 def chapter_shell(root, state, chapter_index):
     chapter = state["chapters"][chapter_index]
+    chapter_commands = {"w", "show", "copy", "clear", "back", "help", "exit", "quit", "q"}
+
     def read_cmd():
         try:
+            from prompt_toolkit.application.current import get_app
             from prompt_toolkit.completion import Completer, Completion
+            from prompt_toolkit.filters import Condition
+            from prompt_toolkit.key_binding import KeyBindings
             from prompt_toolkit.shortcuts import prompt
+
+            quick_back = Condition(lambda: not get_app().current_buffer.text.strip())
+            kb = KeyBindings()
+
+            @kb.add("left", filter=quick_back)
+            def _left(event):
+                event.app.exit(result="__back__")
+
             class SlashCompleter(Completer):
                 def __init__(self, words):
                     self.words = words
@@ -478,17 +715,20 @@ def chapter_shell(root, state, chapter_index):
                         if word.startswith(text):
                             yield Completion(word, start_position=-len(text))
 
-            completer = SlashCompleter(["/w", "/show", "/show 10", "/back", "/help", "/exit"])
+            completer = SlashCompleter(["/w", "/show", "/show 10", "/copy", "/clear", "/back", "/help", "/exit"])
             return prompt(
                 f"chapter:{chapter['title']}> ",
                 completer=completer,
                 complete_while_typing=True,
+                key_bindings=kb,
             )
         except Exception:
             return input(f"chapter:{chapter['title']}> ")
 
     while True:
-        cmd = read_cmd().strip()
+        cmd = normalize_shell_command(read_cmd(), chapter_commands)
+        if cmd == "__back__":
+            return False
         if cmd in ("/back", "back"):
             return False
         if cmd in ("/exit", "exit", "/quit", "quit", "/q", "q"):
@@ -496,8 +736,11 @@ def chapter_shell(root, state, chapter_index):
         if cmd in ("/help", "help"):
             print("章节命令：")
             print("  /w                 开始写作（逐行保存）")
-            print("  /show [行数]        查看章节内容（默认5行）")
+            print("  /show [行数]        查看章节内容（默认5行，关闭后自动清屏）")
+            print("  /copy              复制当前章节全文到剪贴板")
+            print("  /clear             清空当前终端展示")
             print("  /back               返回上一级")
+            print("  快捷键               空输入时 ← 返回目录")
             print("  /exit 或 /q          退出 momo")
             continue
         if cmd in ("/w", "w"):
@@ -510,48 +753,111 @@ def chapter_shell(root, state, chapter_index):
             else:
                 show_chapter(root, chapter)
             continue
-        print("Commands: /w, /show, /back")
+        if cmd in ("/copy", "copy"):
+            ok, error = copy_chapter_to_clipboard(root, chapter)
+            if ok:
+                print(f"Copied: {chapter['title']}")
+            else:
+                print(error)
+            continue
+        if cmd in ("/clear", "clear"):
+            clear_terminal()
+            continue
+        print("Commands: /w, /show, /copy, /clear, /back")
 
 
-def momo_shell(root):
+def momo_shell(root, allow_back=False, auto_open_catalog=False):
     register_novel(root)
     state = load_state(root)
+    top_level_commands = {
+        "cat",
+        "catlog",
+        "catalog",
+        "new",
+        "open",
+        "copy",
+        "export",
+        "latest",
+        "del",
+        "rename",
+        "stats",
+        "find",
+        "clear",
+        "folder",
+        "help",
+        "exit",
+        "quit",
+        "q",
+    }
     print("欢迎使用 momo 写作工具！")
     print("📖 常用指令引导：")
     print("")
     print("   [📚 章节管理]")
     print("   /new <标题>    新建章节并进入")
-    print("   /catlog        浏览目录 (支持方向键选择)")
+    print("   /cat          浏览目录 (兼容 /catlog, /catalog)")
     print("   /open <编号>   打开指定章节")
+    print("   /copy <章节>   复制指定章节全文")
+    print("   /export [文件] 合并导出全书")
     print("   /folder        打开文件所在目录")
     print("")
     print("   [📊 统计与搜索]")
     print("   /latest        直接进入最新一章")
     print("   /stats         查看全书字数统计")
     print("   /find <关键词> 全文搜索内容")
+    print("   /clear         清空当前终端展示")
     print("")
+    if allow_back:
+        print("💡 空输入时按 → 快速进入目录，按 ← 返回书单")
+    else:
+        print("💡 空输入时按 → 快速进入目录")
     print("💡 输入 / 可查看所有命令 (Tab补全)，输入 /q 退出")
+
+    if auto_open_catalog:
+        should_exit = browse_catalog(root, state)
+        if should_exit:
+            return
+        state = load_state(root)
+
     def read_cmd():
         try:
+            from prompt_toolkit.application.current import get_app
             from prompt_toolkit.completion import Completer, Completion
+            from prompt_toolkit.filters import Condition
+            from prompt_toolkit.key_binding import KeyBindings
             from prompt_toolkit.shortcuts import prompt
             
             # Command dictionary with usage hints
             COMMANDS = {
+                "/cat": "浏览目录",
                 "/catlog": "浏览目录",
                 "/catalog": "浏览目录",
                 "/new": "<标题> 新建章节并进入",
                 "/open": "<编号> 打开指定章节",
+                "/copy": "<编号|标题> 复制指定章节全文",
+                "/export": "[文件名] 合并导出全书",
                 "/latest": "打开最新一章",
                 "/del": "<编号> 删除指定章节",
                 "/rename": "<编号> <新标题> 重命名",
                 "/stats": "统计字数",
                 "/find": "<关键词> 搜索内容",
+                "/clear": "清空当前终端展示",
                 "/folder": "在文件管理器中打开小说目录",
                 "/help": "查看帮助",
                 "/exit": "退出程序",
                 "/q": "退出程序",
             }
+
+            quick_nav = Condition(lambda: not get_app().current_buffer.text.strip())
+            kb = KeyBindings()
+
+            @kb.add("right", filter=quick_nav)
+            def _right(event):
+                event.app.exit(result="/cat")
+
+            if allow_back:
+                @kb.add("left", filter=quick_nav)
+                def _left(event):
+                    event.app.exit(result="__back__")
 
             class SlashCompleter(Completer):
                 def get_completions(self, document, complete_event):
@@ -570,21 +876,26 @@ def momo_shell(root):
                 "momo> ",
                 completer=completer,
                 complete_while_typing=True,
+                key_bindings=kb,
             )
         except Exception:
             return input("momo> ")
 
     while True:
-        cmd = read_cmd().strip()
+        cmd = normalize_shell_command(read_cmd(), top_level_commands)
+        if cmd == "__back__":
+            return "back"
         if cmd in ("/exit", "/quit", "/q", "exit", "quit", "q"):
             return
         if cmd in ("/help", "help"):
             print("📝 可用命令列表：")
             print("")
             print("   [📚 章节管理]")
-            print("   /catlog        目录管理 (或 /catalog)")
+            print("   /cat          目录管理 (或 /catlog, /catalog)")
             print("   /new <标题>    新建章节")
             print("   /open <编号>   打开指定章节")
+            print("   /copy <章节>   复制指定章节全文")
+            print("   /export [文件] 合并导出全书")
             print("   /del <编号>    删除章节")
             print("   /rename <ID> <标题> 重命名")
             print("   /folder        打开所在目录")
@@ -593,10 +904,17 @@ def momo_shell(root):
             print("   /latest        打开最新章节")
             print("   /stats         统计字数")
             print("   /find <关键词> 搜索内容")
+            print("   /clear         清空当前终端展示")
             print("")
             print("   [⚙️ 系统]")
             print("   /help          查看帮助")
             print("   /q             退出 (或 /exit)")
+            if allow_back:
+                print("")
+                print("   快捷键          空输入时 → 进入目录，← 返回书单")
+            else:
+                print("")
+                print("   快捷键          空输入时 → 进入目录")
             continue
         if cmd in ("/folder", "folder"):
             try:
@@ -612,12 +930,10 @@ def momo_shell(root):
             except Exception as e:
                 print(f"无法打开目录: {e}")
             continue
-        if cmd in ("/catlog", "/catalog"):
-            idx = select_chapter(state)
-            if idx is not None:
-                should_exit = chapter_shell(root, state, idx)
-                if should_exit:
-                    return
+        if cmd in ("/cat", "cat", "/catlog", "/catalog"):
+            should_exit = browse_catalog(root, state)
+            if should_exit:
+                return
             state = load_state(root)
             continue
         if cmd.startswith("/new "):
@@ -645,6 +961,38 @@ def momo_shell(root):
             if should_exit:
                 return
             state = load_state(root)
+            continue
+        if cmd in ("/copy", "copy"):
+            print("Use /copy <chapter number or title>.")
+            continue
+        if cmd.startswith("/copy "):
+            chapter, error = resolve_chapter_reference(state, cmd[6:])
+            if error:
+                print(error)
+                continue
+            ok, error = copy_chapter_to_clipboard(root, chapter)
+            if ok:
+                print(f"Copied: {chapter['title']}")
+            else:
+                print(error)
+            continue
+        if cmd == "/export":
+            output_path, error = export_novel(root, state)
+            if output_path:
+                print(f"Exported: {output_path}")
+                if error:
+                    print(error)
+            else:
+                print(error)
+            continue
+        if cmd.startswith("/export "):
+            output_path, error = export_novel(root, state, cmd[8:])
+            if output_path:
+                print(f"Exported: {output_path}")
+                if error:
+                    print(error)
+            else:
+                print(error)
             continue
         if cmd.startswith("/rename "):
             raw = cmd[8:].strip()
@@ -681,6 +1029,9 @@ def momo_shell(root):
         if cmd.startswith("/find "):
             keyword = cmd[6:].strip()
             find_in_chapters(root, state, keyword)
+            continue
+        if cmd in ("/clear", "clear"):
+            clear_terminal()
             continue
         if cmd in ("/latest", "latest"):
             if not state["chapters"]:
@@ -900,25 +1251,30 @@ def main():
         momo_shell(root)
         return
     
-    config = load_global_config()
-    novels = [n for n in config.get("novels", []) if n.get("path")]
-    if not novels:
-        print("欢迎使用 momo 写作工具！")
-        print("当前没有已登记的小说，正在进入创建向导...")
-        path = run_init_interactive(cwd)
-        if path:
-            momo_shell(path)
-        return
+    while True:
+        config = load_global_config()
+        novels = [n for n in config.get("novels", []) if n.get("path")]
+        if not novels:
+            print("欢迎使用 momo 写作工具！")
+            print("当前没有已登记的小说，正在进入创建向导...")
+            path = run_init_interactive(cwd)
+            if path:
+                momo_shell(path)
+            return
 
-    novel = select_novel(config)
-    if not novel:
+        novel = select_novel(config)
+        if not novel:
+            return
+        root = novel.get("path", "")
+        if not root or not os.path.isdir(root):
+            print("Selected novel path missing.")
+            continue
+        os.chdir(root)
+        result = momo_shell(root, allow_back=True, auto_open_catalog=True)
+        if result == "back":
+            os.chdir(cwd)
+            continue
         return
-    root = novel.get("path", "")
-    if not root or not os.path.isdir(root):
-        print("Selected novel path missing.")
-        return
-    os.chdir(root)
-    momo_shell(root)
 
 
 if __name__ == "__main__":
