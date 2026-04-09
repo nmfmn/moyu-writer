@@ -118,3 +118,28 @@ twine upload dist/*
 ## License
 
 MIT License
+
+## Online Mode (Musey Backend)
+
+This repository now includes an online mode that connects directly to the Spring Boot backend.
+
+```bash
+momo online
+```
+
+Key behavior:
+
+- Starts from a bookshelf page by default
+- Use `Up/Down` to select a book, with a sliding 5-book viewport
+- Press `Enter` or `Right` to open selected book
+- Catalog groups chapters by backend volumes and keeps ungrouped chapters under `未分卷`
+- In catalog view, `l` opens latest, `s` shows stats, and `f` searches chapter text
+- In catalog view, use `Left` to go back to bookshelf
+- Chapter content is shown as plain text in terminal and converted back to HTML on save
+- In chapter shell, use `/w` for line-by-line auto-save writing and `/r` to read from the chapter start
+
+You can also override backend URL:
+
+```bash
+momo online --base-url https://musey.site
+```

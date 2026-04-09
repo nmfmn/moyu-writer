@@ -1212,6 +1212,10 @@ def main():
     config_parser = sub.add_parser("config", help="show or set global config")
     config_parser.add_argument("action", nargs="?", default="show", help="show or root")
     config_parser.add_argument("value", nargs="?", help="value for action")
+    online_parser = sub.add_parser("online", help="online mode (musey.site backend)")
+    online_parser.add_argument("--base-url", help="API base url, default https://musey.site")
+    online_parser.add_argument("--token", help="override token for current run")
+    online_parser.add_argument("--editor", help='default editor command for /edit, e.g. "code --wait"')
     args = parser.parse_args()
 
     cwd = os.getcwd()
@@ -1244,6 +1248,24 @@ def main():
             print(f"default_root set to: {config['default_root']}")
             return
         print("Unknown config action. Use: momo config show | momo config root <path>")
+        return
+
+    if args.command == "online":
+        import importlib.util
+
+        module_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "momo_online.py")
+        if not os.path.exists(module_path):
+            print(f"online mode module not found: {module_path}")
+            return
+
+        spec = importlib.util.spec_from_file_location("momo_online", module_path)
+        if spec is None or spec.loader is None:
+            print("failed to load online mode module.")
+            return
+
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.run_online(base_url=args.base_url, token=args.token, editor=args.editor)
         return
 
     root = project_root(cwd)

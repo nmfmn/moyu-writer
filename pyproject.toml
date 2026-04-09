@@ -21,3 +21,6 @@ dependencies = ["prompt_toolkit>=3.0.0"]
 
 [project.scripts]
 momo = "momo:main"
+
+[tool.setuptools]
+py-modules = ["momo", "momo_online"]
