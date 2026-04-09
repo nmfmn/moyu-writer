@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import os
 import re
 import shlex
@@ -162,6 +163,79 @@ def _save_chapter_text(client: "ApiClient", book_id: int, chapter_id: int, conte
     client.call("PUT", f"/api/write/{book_id}/chapters/{chapter_id}/content", payload)
 
 
+def _split_text_lines(content: str) -> List[str]:
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    return lines if lines else [""]
+
+
+def _join_text_lines(lines: List[str]) -> str:
+    if not lines:
+        return ""
+    return "\n".join(lines)
+
+
+def _fit_cursor_to_window(cursor: int, offset: int, total_lines: int, height: int) -> Tuple[int, int]:
+    if total_lines <= 0:
+        return 0, 0
+    cursor = max(0, min(cursor, total_lines - 1))
+    max_offset = max(0, total_lines - height)
+    if cursor < offset:
+        offset = cursor
+    elif cursor >= offset + height:
+        offset = cursor - height + 1
+    offset = max(0, min(offset, max_offset))
+    return cursor, offset
+
+
+def _render_read_window_lines(
+    title: str,
+    lines: List[str],
+    height: int,
+    cursor: int,
+    offset: int,
+    dirty: bool,
+    status: str,
+) -> List[str]:
+    total = max(1, len(lines))
+    end = min(len(lines), offset + height)
+    modified = " [modified]" if dirty else ""
+    output = [
+        title,
+        f"Line {cursor + 1}/{total}  View {offset + 1}-{max(offset + 1, end)}/{total}{modified}",
+        "Up/Down or j/k move, Enter/e edit, o insert below, d delete, Esc/q save and close.",
+        "",
+    ]
+    for idx in range(offset, end):
+        marker = ">" if idx == cursor else " "
+        text = lines[idx]
+        output.append(f"{marker}{idx + 1:>4} {text}")
+    if end == offset:
+        output.append(">   1 ")
+    if status:
+        output.extend(["", status])
+    return output
+
+
+def _prompt_edit_line(line_no: int, current_text: str, insert_mode: bool = False) -> Optional[str]:
+    action = "Insert" if insert_mode else "Edit"
+    try:
+        from prompt_toolkit.shortcuts import prompt
+
+        return prompt(f"{action} line {line_no}> ", default=current_text)
+    except KeyboardInterrupt:
+        print("Canceled.")
+        return None
+    except EOFError:
+        return None
+    except Exception:
+        print(f"{action} line {line_no}. Current text: {current_text}")
+        try:
+            return input(f"{action} line {line_no}> ")
+        except EOFError:
+            return None
+
+
 def _show_text_window(title: str, content: str, height: int = 5, start_at_top: bool = False) -> None:
     lines = content.splitlines()
     height = max(1, int(height))
@@ -227,6 +301,266 @@ def _show_text_window(title: str, content: str, height: int = 5, start_at_top: b
     except EOFError:
         pass
     _clear_terminal()
+
+
+def _run_read_window_prompt_toolkit(
+    title: str,
+    lines: List[str],
+    height: int,
+    cursor: int,
+    offset: int,
+    dirty: bool,
+    status: str,
+) -> Optional[Tuple[str, int, int]]:
+    try:
+        from prompt_toolkit.application import Application
+        from prompt_toolkit.key_binding import KeyBindings
+        from prompt_toolkit.layout import Layout
+        from prompt_toolkit.layout.containers import Window
+        from prompt_toolkit.layout.controls import FormattedTextControl
+        from prompt_toolkit.styles import Style
+
+        cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+
+        def render():
+            fragments: List[Tuple[str, str]] = []
+            rendered = _render_read_window_lines(title, lines, height, cursor, offset, dirty, status)
+            for row, text in enumerate(rendered):
+                style = ""
+                if row == 0:
+                    style = "class:title"
+                elif row in (1, 2):
+                    style = "class:hint"
+                elif row >= 4 and (row - 4 + offset) < len(lines):
+                    idx = row - 4 + offset
+                    style = "class:current" if idx == cursor else ""
+                fragments.append((style, text))
+                fragments.append(("", "\n"))
+            return fragments
+
+        control = FormattedTextControl(text=render)
+        kb = KeyBindings()
+
+        @kb.add("up")
+        @kb.add("k")
+        def _up(event):
+            nonlocal cursor, offset
+            cursor, offset = _fit_cursor_to_window(cursor - 1, offset, len(lines), height)
+            event.app.invalidate()
+
+        @kb.add("down")
+        @kb.add("j")
+        def _down(event):
+            nonlocal cursor, offset
+            cursor, offset = _fit_cursor_to_window(cursor + 1, offset, len(lines), height)
+            event.app.invalidate()
+
+        @kb.add("pageup")
+        def _page_up(event):
+            nonlocal cursor, offset
+            cursor, offset = _fit_cursor_to_window(cursor - height, offset, len(lines), height)
+            event.app.invalidate()
+
+        @kb.add("pagedown")
+        def _page_down(event):
+            nonlocal cursor, offset
+            cursor, offset = _fit_cursor_to_window(cursor + height, offset, len(lines), height)
+            event.app.invalidate()
+
+        @kb.add("enter")
+        @kb.add("e")
+        def _edit(event):
+            event.app.exit(result=("edit", cursor, offset))
+
+        @kb.add("o")
+        def _insert(event):
+            event.app.exit(result=("insert", cursor, offset))
+
+        @kb.add("d")
+        def _delete(event):
+            event.app.exit(result=("delete", cursor, offset))
+
+        @kb.add("escape")
+        @kb.add("q")
+        def _close(event):
+            event.app.exit(result=("close", cursor, offset))
+
+        style = Style.from_dict({
+            "": "bg:#1c1c1c #d0d0d0",
+            "title": "bold",
+            "hint": "#9f9f9f",
+            "current": "bg:#3c3c3c #ffffff",
+        })
+        app = Application(
+            layout=Layout(Window(control, height=height + 6, wrap_lines=True)),
+            key_bindings=kb,
+            full_screen=False,
+            style=style,
+        )
+        result = app.run()
+        _clear_terminal()
+        return result
+    except Exception:
+        return None
+
+
+def _run_read_window_msvcrt(
+    title: str,
+    lines: List[str],
+    height: int,
+    cursor: int,
+    offset: int,
+    dirty: bool,
+    status: str,
+) -> Optional[Tuple[str, int, int]]:
+    if os.name != "nt":
+        return None
+    try:
+        import msvcrt
+    except Exception:
+        return None
+
+    cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+    while True:
+        _clear_terminal()
+        for line in _render_read_window_lines(title, lines, height, cursor, offset, dirty, status):
+            print(line)
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):
+            key2 = msvcrt.getwch()
+            if key2 == "H":
+                cursor, offset = _fit_cursor_to_window(cursor - 1, offset, len(lines), height)
+            elif key2 == "P":
+                cursor, offset = _fit_cursor_to_window(cursor + 1, offset, len(lines), height)
+            elif key2 == "I":
+                cursor, offset = _fit_cursor_to_window(cursor - height, offset, len(lines), height)
+            elif key2 == "Q":
+                cursor, offset = _fit_cursor_to_window(cursor + height, offset, len(lines), height)
+            continue
+        lowered = key.lower()
+        if key == "\r" or lowered == "e":
+            return "edit", cursor, offset
+        if lowered == "o":
+            return "insert", cursor, offset
+        if lowered == "d":
+            return "delete", cursor, offset
+        if key == "\x1b" or lowered == "q":
+            _clear_terminal()
+            return "close", cursor, offset
+        if lowered == "k":
+            cursor, offset = _fit_cursor_to_window(cursor - 1, offset, len(lines), height)
+        elif lowered == "j":
+            cursor, offset = _fit_cursor_to_window(cursor + 1, offset, len(lines), height)
+
+
+def _run_read_window_plain_input(
+    title: str,
+    lines: List[str],
+    height: int,
+    cursor: int,
+    offset: int,
+    dirty: bool,
+    status: str,
+) -> Tuple[str, int, int]:
+    while True:
+        cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+        _clear_terminal()
+        for line in _render_read_window_lines(title, lines, height, cursor, offset, dirty, status):
+            print(line)
+        try:
+            raw = input("read> ").strip().lower()
+        except EOFError:
+            _clear_terminal()
+            return "close", cursor, offset
+        if raw in ("q", "quit", "exit"):
+            _clear_terminal()
+            return "close", cursor, offset
+        if raw in ("e", "edit", ""):
+            return "edit", cursor, offset
+        if raw in ("o", "open", "insert"):
+            return "insert", cursor, offset
+        if raw in ("d", "del", "delete"):
+            return "delete", cursor, offset
+        if raw in ("k", "up", "u"):
+            cursor -= 1
+            continue
+        if raw in ("j", "down", "n"):
+            cursor += 1
+            continue
+        if raw in ("pgup", "pageup"):
+            cursor -= height
+            continue
+        if raw in ("pgdn", "pagedown"):
+            cursor += height
+            continue
+        if raw.isdigit():
+            cursor = int(raw) - 1
+            continue
+
+
+def _read_edit_text_window(title: str, content: str, height: int = 5, start_at_top: bool = True) -> str:
+    lines = _split_text_lines(content)
+    height = max(1, int(height))
+    cursor = 0 if start_at_top else max(0, len(lines) - 1)
+    offset = 0 if start_at_top else max(0, len(lines) - height)
+    dirty = False
+    status = "Use e/Enter to edit the current line."
+
+    while True:
+        result = _run_read_window_prompt_toolkit(title, lines, height, cursor, offset, dirty, status)
+        if result is None:
+            result = _run_read_window_msvcrt(title, lines, height, cursor, offset, dirty, status)
+        if result is None:
+            result = _run_read_window_plain_input(title, lines, height, cursor, offset, dirty, status)
+
+        action, cursor, offset = result
+        cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+
+        if action == "close":
+            return _join_text_lines(lines)
+
+        if action == "edit":
+            edited = _prompt_edit_line(cursor + 1, lines[cursor], insert_mode=False)
+            _clear_terminal()
+            if edited is None:
+                status = "Edit canceled."
+                continue
+            if edited != lines[cursor]:
+                lines[cursor] = edited
+                dirty = True
+                status = f"Line {cursor + 1} updated."
+            else:
+                status = f"Line {cursor + 1} unchanged."
+            continue
+
+        if action == "insert":
+            insert_at = min(len(lines), cursor + 1)
+            lines.insert(insert_at, "")
+            cursor = insert_at
+            cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+            edited = _prompt_edit_line(cursor + 1, "", insert_mode=True)
+            _clear_terminal()
+            if edited is None:
+                del lines[insert_at]
+                if not lines:
+                    lines.append("")
+                cursor, offset = _fit_cursor_to_window(max(0, cursor - 1), offset, len(lines), height)
+                status = "Insert canceled."
+                continue
+            lines[cursor] = edited
+            dirty = True
+            status = f"Inserted line {cursor + 1}."
+            continue
+
+        if action == "delete":
+            removed = cursor + 1
+            if len(lines) == 1:
+                lines[0] = ""
+            else:
+                del lines[cursor]
+            dirty = True
+            cursor, offset = _fit_cursor_to_window(cursor, offset, len(lines), height)
+            status = f"Deleted line {removed}."
 
 
 def _clear_terminal() -> None:
@@ -322,9 +656,321 @@ def _prompt_yes_no(label: str, default_no: bool = True) -> bool:
     return answer == "y"
 
 
+def _parse_window_args(args: List[str], default_height: int, default_start_at_top: bool) -> Tuple[int, bool]:
+    height = max(1, int(default_height))
+    start_at_top = default_start_at_top
+    top_words = {"top", "start", "head", "begin", "first", "上", "开头", "顶部", "最前", "头"}
+    bottom_words = {"bottom", "end", "tail", "last", "下", "末尾", "结尾", "底部", "最后"}
+
+    for arg in args:
+        token = str(arg).strip().lower()
+        if not token:
+            continue
+        if token.isdigit():
+            height = max(1, int(token))
+            continue
+        if token in top_words:
+            start_at_top = True
+            continue
+        if token in bottom_words:
+            start_at_top = False
+            continue
+        raise ValueError(f"Unknown window argument: {arg}")
+    return height, start_at_top
+
+
+def _default_help_language() -> str:
+    candidates: List[str] = []
+    for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.getenv(key)
+        if value:
+            candidates.append(value)
+    try:
+        default_locale = locale.getdefaultlocale()[0]
+        if default_locale:
+            candidates.append(default_locale)
+    except Exception:
+        pass
+
+    for value in candidates:
+        if str(value).lower().startswith("zh"):
+            return "zh"
+    return "en"
+
+
+def _normalize_help_language(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    token = str(value).strip().lower()
+    if not token:
+        return None
+    if token in {"zh", "zh-cn", "zh-hans", "cn", "chinese", "中文", "汉语", "简中", "简体"}:
+        return "zh"
+    if token in {"en", "en-us", "english", "英文", "英语"}:
+        return "en"
+    return None
+
+
+def _toggle_help_language(language: str) -> str:
+    return "en" if language == "zh" else "zh"
+
+
+def _build_chapter_help_text(language: str) -> Tuple[str, str]:
+    language = _normalize_help_language(language) or _default_help_language()
+    if language == "zh":
+        lines = [
+            "章节帮助",
+            "",
+            "语言切换",
+            "  /help                  用当前帮助语言打开帮助。",
+            "  /help zh               切换到中文帮助并打开。",
+            "  /help en               切换到英文帮助并打开。",
+            "  /help toggle           在中英文之间切换并打开。",
+            "",
+            "基础命令",
+            "  /back                  返回目录。",
+            "  /q                     退出 online 模式。",
+            "  /clear                 清空终端输出。",
+            "  /copy                  复制当前章节全文。",
+            "  /title <标题>          修改当前章节标题。",
+            "  /del                   删除当前章节。",
+            "",
+            "写作模式",
+            "  /w                     逐行写作模式。",
+            "                         你每输入一行，就会追加并自动保存。",
+            "                         单独输入 exit 结束写作。",
+            "",
+            "只读预览",
+            "  /show [N] [top|bottom]",
+            "                         打开只读预览窗口。",
+            "                         N 表示窗口高度，默认 5。",
+            "                         默认从末尾开始看。",
+            "                         top/start/head 和 bottom/end/tail 都能识别。",
+            "  示例：",
+            "    /show",
+            "    /show top",
+            "    /show 10 top",
+            "    /show bottom 15",
+            "",
+            "阅读编辑窗口",
+            "  /r [N] [top|bottom]",
+            "                         打开可阅读、可改行的编辑窗口。",
+            "                         N 表示窗口高度，默认 5。",
+            "                         默认从开头开始看。",
+            "                         top/start/head 和 bottom/end/tail 都能识别。",
+            "  示例：",
+            "    /r",
+            "    /r end",
+            "    /r 15 bottom",
+            "    /r top 12",
+            "",
+            "阅读窗口按键",
+            "  Up/Down 或 j/k         移动当前行。",
+            "  PageUp/PageDown        按一整窗跳转。",
+            "  Enter 或 e             编辑当前行。",
+            "  o                      在当前行下面插入新行。",
+            "  d                      删除当前行。",
+            "  Esc 或 q               保存修改并关闭窗口。",
+            "",
+            "其他编辑方式",
+            "  /save                  用多行输入整体覆盖当前章节。",
+            "                         单独输入 .end 结束输入。",
+            "  /edit [editor]         打开外部编辑器。",
+            "                         示例：/edit \"code --wait\"",
+            "",
+            "提示",
+            "  1. 参数顺序可以交换，例如 /r 15 bottom 和 /r bottom 15 都可以。",
+            "  2. /show 只读，/r 是边读边改。",
+            "  3. /r 里长行会自动折行显示，但保存时仍然算作原来的一行。",
+            "  4. 语言偏好会保存在 ~/.momo_config/online.json 里。",
+            "  5. 在支持 prompt_toolkit 的终端里，输入 /help、/show、/r 后会出现参数补全和底部提示。",
+        ]
+        return "章节帮助", "\n".join(lines)
+
+    lines = [
+        "Chapter Shell Help",
+        "",
+        "Language",
+        "  /help                  Open help in the current help language.",
+        "  /help zh               Switch help to Chinese and open it.",
+        "  /help en               Switch help to English and open it.",
+        "  /help toggle           Toggle help language and open it.",
+        "",
+        "Basics",
+        "  /back                  Return to catalog.",
+        "  /q                     Exit online mode.",
+        "  /clear                 Clear terminal output.",
+        "  /copy                  Copy the whole chapter.",
+        "  /title <name>          Rename the current chapter.",
+        "  /del                   Delete the current chapter.",
+        "",
+        "Writing",
+        "  /w                     Line-by-line writing mode.",
+        "                         Each input line is appended and auto-saved.",
+        "                         Type exit on a single line to stop.",
+        "",
+        "Read-Only Preview",
+        "  /show [N] [top|bottom]",
+        "                         Show a read-only preview window.",
+        "                         N = visible height, default is 5.",
+        "                         Default position is bottom.",
+        "                         top/start/head and bottom/end/tail all work.",
+        "  Examples:",
+        "    /show",
+        "    /show top",
+        "    /show 10 top",
+        "    /show bottom 15",
+        "",
+        "Read And Edit Window",
+        "  /r [N] [top|bottom]",
+        "                         Open the line editor window.",
+        "                         N = visible height, default is 5.",
+        "                         Default position is top.",
+        "                         top/start/head and bottom/end/tail all work.",
+        "  Examples:",
+        "    /r",
+        "    /r end",
+        "    /r 15 bottom",
+        "    /r top 12",
+        "",
+        "Read Window Keys",
+        "  Up/Down or j/k         Move current line.",
+        "  PageUp/PageDown        Jump by one window.",
+        "  Enter or e             Edit the current line.",
+        "  o                      Insert a new line below current line.",
+        "  d                      Delete the current line.",
+        "  Esc or q               Save changes and close the window.",
+        "",
+        "Other Editing Options",
+        "  /save                  Replace whole chapter with multi-line input.",
+        "                         Finish input with .end on a single line.",
+        "  /edit [editor]         Open external editor.",
+        "                         Example: /edit \"code --wait\"",
+        "",
+        "Tips",
+        "  1. Argument order is flexible: /r 15 bottom and /r bottom 15 both work.",
+        "  2. /show is for reading only. /r is for reading plus editing.",
+        "  3. In /r, long lines are wrapped for display but still saved as one line.",
+        "  4. Help language preference is saved in ~/.momo_config/online.json.",
+        "  5. In prompt_toolkit terminals, /help, /show, and /r show argument completions and a live hint bar.",
+    ]
+    return "Chapter Help", "\n".join(lines)
+
+
+def _build_chapter_command_prompt_data(language: str) -> Tuple[Dict[str, str], List[Tuple[str, str]], Dict[str, str], str]:
+    language = _normalize_help_language(language) or _default_help_language()
+    if language == "zh":
+        command_hints = {
+            "/w": "逐行写作并自动保存",
+            "/show": "只读预览，可加 N 和 top/bottom",
+            "/r": "阅读编辑，可加 N 和 top/bottom",
+            "/help": "帮助，可加 zh/en/toggle",
+            "/copy": "复制当前章节全文",
+            "/save": "多行整体覆盖当前章节",
+            "/edit": "打开外部编辑器，可指定 editor",
+            "/title": "修改章节标题",
+            "/del": "删除当前章节",
+            "/clear": "清空终端",
+            "/back": "返回目录",
+            "/q": "退出 online 模式",
+        }
+        command_completions = [
+            ("/help", "打开当前帮助语言"),
+            ("/help zh", "切到中文帮助"),
+            ("/help en", "切到英文帮助"),
+            ("/help toggle", "中英文切换"),
+            ("/show", "默认从末尾只读预览"),
+            ("/show top", "从开头预览"),
+            ("/show bottom", "从末尾预览"),
+            ("/show 10 top", "10 行窗口，从开头预览"),
+            ("/show 15 bottom", "15 行窗口，从末尾预览"),
+            ("/r", "默认从开头进入阅读编辑"),
+            ("/r end", "直接定位到末尾"),
+            ("/r top", "从开头进入阅读编辑"),
+            ("/r 12 top", "12 行窗口，从开头进入"),
+            ("/r 15 bottom", "15 行窗口，直接到末尾"),
+            ("/edit", "使用默认编辑器"),
+            ("/edit \"code --wait\"", "用 VS Code 打开"),
+            ("/edit notepad", "用 notepad 打开"),
+            ("/title ", "修改章节标题"),
+            ("/w", "逐行写作"),
+            ("/save", "整体覆盖章节"),
+            ("/copy", "复制全文"),
+            ("/del", "删除章节"),
+            ("/back", "返回目录"),
+            ("/q", "退出"),
+        ]
+        usage_hints = {
+            "/help": "帮助: /help | /help zh | /help en | /help toggle",
+            "/show": "用法: /show [N] [top|bottom]  例: /show top  /show 10 bottom",
+            "/r": "用法: /r [N] [top|bottom]  例: /r end  /r 15 bottom",
+            "/edit": "用法: /edit [editor]  例: /edit \"code --wait\"",
+            "/title": "用法: /title <新标题>",
+            "/save": "整体覆盖模式，结束输入请单独输入 .end",
+            "/w": "逐行写作模式，结束输入请单独输入 exit",
+        }
+        default_toolbar = "Tab 补全命令；输入 /show 或 /r 后按空格，可以继续看到可选参数示例。"
+        return command_hints, command_completions, usage_hints, default_toolbar
+
+    command_hints = {
+        "/w": "line-by-line writing with auto-save",
+        "/show": "read-only preview with optional N and top/bottom",
+        "/r": "read/edit window with optional N and top/bottom",
+        "/help": "help with optional zh/en/toggle",
+        "/copy": "copy the whole chapter",
+        "/save": "replace whole chapter with multi-line input",
+        "/edit": "open external editor, optional editor arg",
+        "/title": "rename the chapter",
+        "/del": "delete the chapter",
+        "/clear": "clear terminal output",
+        "/back": "return to catalog",
+        "/q": "exit online mode",
+    }
+    command_completions = [
+        ("/help", "open help in current language"),
+        ("/help zh", "switch help to Chinese"),
+        ("/help en", "switch help to English"),
+        ("/help toggle", "toggle help language"),
+        ("/show", "read-only preview from bottom"),
+        ("/show top", "preview from the start"),
+        ("/show bottom", "preview from the end"),
+        ("/show 10 top", "10-line preview from start"),
+        ("/show 15 bottom", "15-line preview from end"),
+        ("/r", "open read/edit window from top"),
+        ("/r end", "jump straight to the end"),
+        ("/r top", "open read/edit window from top"),
+        ("/r 12 top", "12-line window from top"),
+        ("/r 15 bottom", "15-line window from end"),
+        ("/edit", "use default editor"),
+        ("/edit \"code --wait\"", "open in VS Code"),
+        ("/edit notepad", "open in notepad"),
+        ("/title ", "rename current chapter"),
+        ("/w", "line-by-line writing"),
+        ("/save", "replace whole chapter"),
+        ("/copy", "copy whole chapter"),
+        ("/del", "delete chapter"),
+        ("/back", "return to catalog"),
+        ("/q", "exit"),
+    ]
+    usage_hints = {
+        "/help": "Help: /help | /help zh | /help en | /help toggle",
+        "/show": "Usage: /show [N] [top|bottom]  Examples: /show top  /show 10 bottom",
+        "/r": "Usage: /r [N] [top|bottom]  Examples: /r end  /r 15 bottom",
+        "/edit": "Usage: /edit [editor]  Example: /edit \"code --wait\"",
+        "/title": "Usage: /title <new title>",
+        "/save": "Replace whole chapter mode. Finish with .end on its own line.",
+        "/w": "Line-by-line writing mode. Type exit on its own line to stop.",
+    }
+    default_toolbar = "Press Tab to complete commands. After /show or /r plus a space, optional argument examples will appear."
+    return command_hints, command_completions, usage_hints, default_toolbar
+
+
 def _read_shell_command_nav(
     prompt_text: str,
     command_hints: Dict[str, str],
+    command_completions: Optional[List[Tuple[str, str]]] = None,
+    usage_hints: Optional[Dict[str, str]] = None,
+    default_toolbar: str = "",
     enable_left_back: bool = False,
     enable_right_cat: bool = False,
 ) -> str:
@@ -335,12 +981,27 @@ def _read_shell_command_nav(
         from prompt_toolkit.key_binding import KeyBindings
         from prompt_toolkit.shortcuts import prompt
 
+        completion_entries = command_completions or list(command_hints.items())
+        usage_hints = usage_hints or {}
+
         class SlashCompleter(Completer):
             def get_completions(self, document, complete_event):
                 text = document.text_before_cursor.lstrip()
-                for command, meta in command_hints.items():
+                for command, meta in completion_entries:
                     if command.startswith(text):
                         yield Completion(command, start_position=-len(text), display_meta=meta)
+
+        def _toolbar_text() -> str:
+            text = get_app().current_buffer.text.strip()
+            if not text:
+                return default_toolbar
+            for command in sorted(usage_hints.keys(), key=len, reverse=True):
+                if text == command or text.startswith(command + " "):
+                    return usage_hints[command]
+            if text == "/":
+                commands = " ".join(command_hints.keys())
+                return f"Commands: {commands}"
+            return default_toolbar
 
         quick_nav = Condition(lambda: not get_app().current_buffer.text.strip())
         kb = KeyBindings()
@@ -359,6 +1020,7 @@ def _read_shell_command_nav(
             prompt_text,
             completer=SlashCompleter(),
             complete_while_typing=True,
+            bottom_toolbar=_toolbar_text,
             key_bindings=kb,
         )
     except Exception:
@@ -372,6 +1034,7 @@ def _load_online_state() -> Dict[str, Any]:
         "email": "",
         "author_name": "",
         "active_book_id": None,
+        "help_language": _default_help_language(),
     }
     if not os.path.exists(ONLINE_STATE_FILE):
         return state
@@ -382,6 +1045,7 @@ def _load_online_state() -> Dict[str, Any]:
             state.update(data)
     except Exception:
         pass
+    state["help_language"] = _normalize_help_language(state.get("help_language")) or _default_help_language()
     return state
 
 
@@ -1514,30 +2178,23 @@ def _chapter_write_mode(client: ApiClient, book_id: int, chapter_id: int) -> Non
 
 def _chapter_shell(
     client: ApiClient,
+    state: Dict[str, Any],
     book_id: int,
     chapter_id: int,
     chapter_title: str,
     editor: Optional[str],
 ) -> str:
     command_names = {"w", "show", "r", "copy", "save", "edit", "title", "del", "delete", "clear", "help", "back", "q", "quit", "exit"}
-    command_hints = {
-        "/w": "line-by-line auto save",
-        "/show": "show last N lines",
-        "/r": "read from chapter start",
-        "/copy": "copy whole chapter",
-        "/save": "overwrite content by multi-line input",
-        "/edit": "open external editor",
-        "/title": "rename chapter title",
-        "/del": "delete chapter",
-        "/clear": "clear terminal",
-        "/back": "back to catalog",
-        "/q": "exit online mode",
-    }
 
     while True:
+        help_language = _normalize_help_language(state.get("help_language")) or _default_help_language()
+        command_hints, command_completions, usage_hints, default_toolbar = _build_chapter_command_prompt_data(help_language)
         raw = _read_shell_command_nav(
             f"chapter:{chapter_title}> ",
             command_hints,
+            command_completions=command_completions,
+            usage_hints=usage_hints,
+            default_toolbar=default_toolbar,
             enable_left_back=True,
             enable_right_cat=False,
         )
@@ -1550,8 +2207,24 @@ def _chapter_shell(
             return "back"
         if cmd in ("/q", "q", "/exit", "exit", "/quit", "quit"):
             return "exit"
-        if cmd in ("/help", "help"):
-            print("Commands: /w, /show [N], /r [N], /copy, /save, /edit, /title <name>, /del, /clear, /back, /q")
+        if cmd.startswith("/help") or cmd.startswith("help"):
+            parts = shlex.split(cmd.lstrip("/"), posix=(os.name != "nt"))
+            current_language = _normalize_help_language(state.get("help_language")) or _default_help_language()
+            target_language = current_language
+            if len(parts) > 1:
+                raw_language = parts[1]
+                if str(raw_language).strip().lower() in {"toggle", "switch", "切换"}:
+                    target_language = _toggle_help_language(current_language)
+                else:
+                    normalized_language = _normalize_help_language(raw_language)
+                    if normalized_language is None:
+                        print("Help language must be zh/en. Examples: /help zh, /help en, /help toggle")
+                        continue
+                    target_language = normalized_language
+                state["help_language"] = target_language
+                _save_online_state(state)
+            title, help_text = _build_chapter_help_text(target_language)
+            _show_text_window(title, help_text, height=22, start_at_top=True)
             continue
         if cmd in ("/clear", "clear"):
             _clear_terminal()
@@ -1561,19 +2234,26 @@ def _chapter_shell(
             continue
         if cmd.startswith("/show") or cmd.startswith("show"):
             parts = shlex.split(cmd.lstrip("/"), posix=(os.name != "nt"))
-            n = 5
-            if len(parts) > 1:
-                n = max(1, int(parts[1]))
+            try:
+                n, start_at_top = _parse_window_args(parts[1:], default_height=5, default_start_at_top=False)
+            except ValueError as exc:
+                print(f"{exc}. Use /show [N] [top|bottom].")
+                continue
             _, content = _load_chapter_text(client, book_id, chapter_id)
-            _show_text_window(chapter_title, content, height=n)
+            _show_text_window(chapter_title, content, height=n, start_at_top=start_at_top)
             continue
         if cmd.startswith("/r") or cmd == "r":
             parts = shlex.split(cmd.lstrip("/"), posix=(os.name != "nt"))
-            n = 5
-            if len(parts) > 1:
-                n = max(1, int(parts[1]))
+            try:
+                n, start_at_top = _parse_window_args(parts[1:], default_height=5, default_start_at_top=True)
+            except ValueError as exc:
+                print(f"{exc}. Use /r [N] [top|bottom].")
+                continue
             _, content = _load_chapter_text(client, book_id, chapter_id)
-            _show_text_window(chapter_title, content, height=n, start_at_top=True)
+            new_content = _read_edit_text_window(chapter_title, content, height=n, start_at_top=start_at_top)
+            if new_content != content:
+                _save_chapter_text(client, book_id, chapter_id, new_content)
+                print("Saved from read window.")
             continue
         if cmd in ("/copy", "copy"):
             _, content = _load_chapter_text(client, book_id, chapter_id)
@@ -1615,7 +2295,7 @@ def _chapter_shell(
             client.call("DELETE", f"/api/write/{book_id}/chapters/{chapter_id}")
             print("Deleted.")
             return "refresh"
-        print("Unknown chapter command. Use /help.")
+        print("Unknown chapter command. Use /help for detailed usage and examples.")
 
 
 def _book_loop(client: ApiClient, state: Dict[str, Any], book: Dict[str, Any], editor: Optional[str]) -> str:
@@ -1659,7 +2339,7 @@ def _book_loop(client: ApiClient, state: Dict[str, Any], book: Dict[str, Any], e
                 {"name": title, "content": _terminal_text_to_html("init"), "words": 4},
             )
             print(f"Created chapter: {title} (ID={chapter_id})")
-            result = _chapter_shell(client, book_id, int(chapter_id), title, editor)
+            result = _chapter_shell(client, state, book_id, int(chapter_id), title, editor)
             if result == "exit":
                 return "exit"
             continue
@@ -1667,7 +2347,7 @@ def _book_loop(client: ApiClient, state: Dict[str, Any], book: Dict[str, Any], e
             chapter = chapters[idx]
             chapter_id = int(chapter.get("id"))
             chapter_title = str(chapter.get("name") or f"chapter-{chapter_id}")
-            result = _chapter_shell(client, book_id, chapter_id, chapter_title, editor)
+            result = _chapter_shell(client, state, book_id, chapter_id, chapter_title, editor)
             if result == "exit":
                 return "exit"
             continue

@@ -136,7 +136,43 @@ Key behavior:
 - In catalog view, `l` opens latest, `s` shows stats, and `f` searches chapter text
 - In catalog view, use `Left` to go back to bookshelf
 - Chapter content is shown as plain text in terminal and converted back to HTML on save
-- In chapter shell, use `/w` for line-by-line auto-save writing and `/r` to read from the chapter start
+- In chapter shell, use `/w` for line-by-line auto-save writing, `/show [N] [top|bottom]` for read-only preview, and `/r [N] [top|bottom]` for line-by-line reading/editing
+- Examples: `/show top`, `/show 10 top`, `/r end`, `/r 15 bottom`
+
+Chapter shell quick reference:
+
+```text
+/help [zh|en|toggle]
+  Open help in the current language, or switch help language first.
+  Examples: /help zh, /help en, /help toggle
+
+/w
+  Append one line at a time and auto-save each line.
+  Type exit on a single line to stop.
+
+/show [N] [top|bottom]
+  Read-only preview window.
+  N is the window height. Default: 5.
+  Default position: bottom.
+  Examples: /show, /show top, /show 10 top
+
+/r [N] [top|bottom]
+  Read and edit window.
+  N is the window height. Default: 5.
+  Default position: top.
+  Examples: /r, /r end, /r 15 bottom
+
+Inside /r:
+  Up/Down or j/k     move current line
+  PageUp/PageDown    jump by one window
+  Enter or e         edit current line
+  o                  insert below
+  d                  delete current line
+  Esc or q           save and close
+```
+
+The selected help language is saved in `~/.momo_config/online.json`.
+In terminals with `prompt_toolkit`, typing commands such as `/help`, `/show`, or `/r` will also show optional-argument completions and a live hint bar.
 
 You can also override backend URL:
 
